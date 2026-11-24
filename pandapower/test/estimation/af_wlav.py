@@ -1280,6 +1280,20 @@ def _create_random_estimations_simbench(
         print(f"List is not empty: {violation_constraints}")
 
 
+def _read_optional_status_file(data_path: str, f_name: str) -> pd.DataFrame:
+    if not os.path.isdir(data_path):
+        raise FileNotFoundError(f"Run directory not found: {data_path}")
+
+    columns = ["solver", "iteration", "status"]
+    file_path = os.path.join(data_path, f_name)
+    if not os.path.exists(file_path):
+        return pd.DataFrame(columns=columns)
+
+    records = pd.read_csv( file_path, header=None, names=columns, skipinitialspace=True, dtype=str)
+    records["iteration"] = records["iteration"].astype(int)
+    return records
+
+
 def _load_failures(data_path: str = ".", eval_path: str = ".") -> set[tuple[str, int]]:
     """
     Load previously recorded failed solver runs from a text file and return them as a set of ``(solver, iteration)``
@@ -1295,13 +1309,9 @@ def _load_failures(data_path: str = ".", eval_path: str = ".") -> set[tuple[str,
     Returns:
         Set of unique ``(solver, iteration)`` pairs representing failed solver runs.
     """
-    failures = pd.read_csv(
-        os.path.join(data_path, "failures.txt"),
-        header=None,
-        names=["solver", "iteration", "status"],
-        skipinitialspace=True,
-        dtype={"solver": str, "iteration": str, "status": str}
-    )
+    failures = _read_optional_status_file(data_path, "failures.txt")
+    if failures.empty:
+        return set()
     failures["iteration"] = failures["iteration"].astype(int)
     failures_csv = os.path.join(eval_path, "failures.csv")
     if os.path.exists(failures_csv):
@@ -2304,35 +2314,12 @@ def _load_vc_af_not_in_failures(
     """
     # Load failures from simulations without allocation-factor constraints.
     # All columns are initially read as strings to ensure predictable parsing.
-    failures_vc = pd.read_csv(
-        os.path.join(data_vc_path, "failures.txt"),
-        header=None,
-        names=["solver", "iteration", "status"],
-        skipinitialspace=True,
-        dtype={"solver": str, "iteration": str, "status": str}
-    )
-    # Convert the iteration identifier to an integer so that it can be matched
-    # against the iteration identifiers in the other input files.
-    failures_vc["iteration"] = failures_vc["iteration"].astype(int)
+    failures_vc = _read_optional_status_file(data_vc_path, "failures.txt")
     # Load failures from simulations with constrained allocation factors.
-    failures_c = pd.read_csv(
-        os.path.join(data_c_path, "failures.txt"),
-        header=None,
-        names=["solver", "iteration", "status"],
-        skipinitialspace=True,
-        dtype={"solver": str, "iteration": str, "status": str}
-    )
-    failures_c["iteration"] = failures_c["iteration"].astype(int)
+    failures_c = _read_optional_status_file(data_c_path, "failures.txt")
     # Load all solver/iteration pairs for which an allocation factor violated
     # its permitted range in an unconstrained simulation.
-    violation_constraints_af = pd.read_csv(
-        os.path.join(data_vc_path, "violation_constraints.txt"),
-        header=None,
-        names=["solver", "iteration", "status"],
-        skipinitialspace=True,
-        dtype={"solver": str, "iteration": str, "status": str}
-    )
-    violation_constraints_af["iteration"] = violation_constraints_af["iteration"].astype(int)
+    violation_constraints_af = _read_optional_status_file(data_vc_path, "violation_constraints.txt")
 
     # Convert the DataFrame rows into sets of (solver, iteration) tuples.
     # Sets allow duplicate entries to be removed automatically and support
@@ -2412,7 +2399,9 @@ def _eval_vc_af(
     # least one allocation factor violates the interval 0 <= alpha <= 1.
     # violated constraints (vc) constraints (c)
     vc_af_set = _load_vc_af_not_in_failures(d_vc_path, d_c_path, e_vc_path)
-
+    if not vc_af_set:
+        print("No constraint violations to compare for successful runs.")
+        return
     # State-estimation solvers included in the comparison.
     solver_ls = ["AF-WLAV", "AF-LAV"]
 
@@ -2721,8 +2710,9 @@ if __name__ == "__main__":
     used_seed: int = 112
     used_seed_pf: int | None = None
     used_seed_m: int | None = None
+    keep_duplicat_meas: bool = True
     with_ortools_b: bool = False
-    af_constraints_b: bool = True
+    af_constraints_b: bool = False
     with_wls_b: bool = True
     used_rv: float = .06
     used_ri: float = .06
@@ -2743,6 +2733,7 @@ if __name__ == "__main__":
         "used_seed": used_seed,
         "used_seed_pf": used_seed_pf,
         "used_seed_m": used_seed_m,
+        "keep_duplicat_meas": keep_duplicat_meas,
         "with_ortools_b": with_ortools_b,
         "af_constraints_b": af_constraints_b,
         "with_wls_b": with_wls_b,
@@ -2861,7 +2852,7 @@ if __name__ == "__main__":
             print(f"finished: {sb_grid}")
 
     if simbench_b:
-        subdir = "000"
+        subdir = "204"
         sb_grid_name = "1-MV-comm--0-sw"  # "1-MV-rural--0-sw" "1-MV-urban--0-sw" ## "1-MV-comm--0-sw" -> voltage looks good for state estimation
         d_path = os.path.join(os.getenv("PATH_DATA_SB", "."), sb_grid_name, subdir)
         os.makedirs(d_path, exist_ok=True)
@@ -2877,7 +2868,7 @@ if __name__ == "__main__":
         _deactivate_sgen_by_type(net_sb, "Biomass_MV")
         net_elements_ls = _get_non_empty_table_names(net_sb)
 
-        _drop_not_used_measurement_se(net_sb)
+        _drop_not_used_measurement_se(net_sb, keep_duplicated=keep_duplicat_meas)
 
         # create new clusters for allocation factors
         _prepare_simbench_af_clusters(net_sb, sb_grid_name, scaling_ranges_dc)
@@ -2905,8 +2896,8 @@ if __name__ == "__main__":
         _evaluation_bus(d_path, e_path, with_wls_b)
 
     if eval_sb_b:
-        constraints_dir = "000"
-        vc_dir = "001"
+        constraints_dir = "200"
+        vc_dir = "201"
         sb_grid_name = "1-MV-comm--0-sw"
         _eval_vc_af(
             os.path.join(str(os.getenv("PATH_DATA_SB")), sb_grid_name, constraints_dir),
@@ -2943,6 +2934,82 @@ if __name__ == "__main__":
             )  # do not show bus-bus-switches which are closed -> urban shows no connection between trafo and grid
         else:
             print(f"HTML file already exists: {filename}")
+
+    check_b: bool = True
+    if check_b:
+        net_w = from_pickle(os.path.join(
+            "/mnt/data/pandapower/state-estimation/simbench_grid/1-MV-comm--0-sw/200/af_wlav", "af_wlav_020.p")
+        )
+        # net = from_pickle(os.path.join(
+        #     "/mnt/data/pandapower/state-estimation/simbench_grid/1-MV-comm--0-sw/204/af_lav", "af_lav_095.p")
+        # )
+
+        for case_name in ("original", "ohne_messrauschen"):
+            net_test = copy.deepcopy(net_w)
+
+            if case_name == "ohne_messrauschen":
+                # Gewichtung beibehalten, nur Messwerte durch die
+                # gespeicherten Power-Flow-Werte ersetzen.
+                original_std = net_test.measurement["std_dev"].copy()
+
+                _fill_measurement_values_from_powerflow(
+                    net_test,
+                    seed_m=None,
+                    rv=0.0,
+                    ri=0.0,
+                    rp=0.0,
+                    rq=0.0,
+                )
+
+                net_test.measurement["std_dev"] = original_std
+
+            # Die Schätzung aus den gespeicherten Eingaben neu aufbauen.
+            net_test["_ppc"] = None
+
+            print(f"\n===== Test: {case_name} =====")
+
+            result = estimate(
+                net_test,
+                algorithm="af-lp",
+                wlav=True,
+                with_ortools=False,
+                with_af_constraints=True,
+                linprog_method="highs-ipm",
+                maximum_iterations=100,
+                debug_mode=True,
+            )
+
+            print(
+                f"{case_name}: "
+                f"success={result['success']}, "
+                f"iterations={result['num_iterations']}, "
+                f"objective={result['objective_function_value']}"
+            )
+
+
+        res_wlav = estimate(
+            net_w,
+            algorithm="af-lp",
+            wlav=True,
+            with_ortools=False,
+            with_af_constraints=True,
+            linprog_method="highs-ipm",
+            maximum_iterations=100,
+            debug_mode=True
+        )
+
+        # res_lav = estimate(
+        #     net,
+        #     algorithm="af-lp",
+        #     wlav=False,
+        #     with_ortools=False,
+        #     with_af_constraints=True,
+        #     linprog_method="highs-ipm",
+        #     maximum_iterations=100
+        # )
+
+        print(f"end")
+
 
     wls_in_service_b: bool = False
     if wls_in_service_b:
